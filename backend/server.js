@@ -40,6 +40,29 @@ db.connect((err) => {
     }
   });
 
+  // Auto-add is_active column to user_account if it doesn't exist yet
+  // DEFAULT 1 means all existing accounts stay active automatically
+  db.query(`
+    ALTER TABLE user_account ADD COLUMN IF NOT EXISTS is_active TINYINT(1) NOT NULL DEFAULT 1
+  `, (alterErr) => {
+    if (alterErr) {
+      // MySQL < 8 fallback
+      db.query(`
+        SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_account' AND COLUMN_NAME = 'is_active'
+      `, (checkErr, rows) => {
+        if (!checkErr && rows[0].cnt === 0) {
+          db.query(`ALTER TABLE user_account ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1`, (addErr) => {
+            if (addErr) console.error("Could not add is_active column to user_account:", addErr.message);
+            else console.log("Added is_active column to user_account table.");
+          });
+        }
+      });
+    } else {
+      console.log("user_account.is_active column ready.");
+    }
+  });
+
   // Auto-create booking_packages table if it doesn't exist
   db.query(`
     CREATE TABLE IF NOT EXISTS booking_packages (
@@ -144,7 +167,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // GET /users → System Admin only
+  // GET /users → System Admin only (active accounts only)
   if (req.url === "/users" && req.method === "GET") {
     const requester = getRequestUser(req);
     if (!hasRole(requester.role, ["System Admin"])) return deny(res);
@@ -152,6 +175,7 @@ const server = http.createServer((req, res) => {
       SELECT ua.user_id, ua.passenger_id, ua.email, ua.role, p.first_name, p.last_name
       FROM user_account ua
       LEFT JOIN Passenger p ON ua.passenger_id = p.passenger_id
+      WHERE ua.is_active = 1
       ORDER BY ua.user_id ASC
     `;
     db.query(sql, (err, results) => {
@@ -161,7 +185,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // GET /all-passengers → Employee, System Admin — Passenger + Employee roles (excludes System Admin)
+  // GET /all-passengers → Employee, System Admin — Passenger + Employee roles (active only)
   if (req.url === "/all-passengers" && req.method === "GET") {
     const requester = getRequestUser(req);
     if (!isStaff(requester.role)) return deny(res);
@@ -171,7 +195,7 @@ const server = http.createServer((req, res) => {
         p.country_of_origin, ua.role AS user_role, ua.user_id
       FROM Passenger p
       INNER JOIN user_account ua ON ua.passenger_id = p.passenger_id
-      WHERE ua.role IN ('Passenger', 'Employee')
+      WHERE ua.role IN ('Passenger', 'Employee') AND ua.is_active = 1
       ORDER BY p.last_name ASC
     `;
     db.query(sql, (err, results) => {
@@ -443,7 +467,7 @@ const server = http.createServer((req, res) => {
           db.query(pSql, pVals, (pErr) => {
             if (pErr) return sendJson(res, 500, { error: pErr.message });
             db.query(
-              "INSERT INTO user_account (passenger_id, email, password, role) VALUES (?, ?, ?, ?)",
+              "INSERT INTO user_account (passenger_id, email, password, role, is_active) VALUES (?, ?, ?, ?, 1)",
               [newPassengerId, email?.trim(), password, role],
               (uErr, result) => {
                 if (uErr) return sendJson(res, 500, { error: uErr.message });
@@ -455,6 +479,42 @@ const server = http.createServer((req, res) => {
               }
             );
           });
+        });
+      });
+    }).catch((err) => sendJson(res, 400, { error: "Invalid JSON body", details: err.message }));
+    return;
+  }
+
+  // POST /admin/create-employee → System Admin only
+  if (req.url === "/admin/create-employee" && req.method === "POST") {
+    parseBody(req).then((body) => {
+      const requester = getRequestUser(req);
+      if (!hasRole(requester.role, ["System Admin"])) return deny(res);
+      const { first_name, last_name, email, password, date_of_birth } = body;
+      if (!first_name || !email || !password) {
+        return sendJson(res, 400, { error: "first_name, email, and password are required." });
+      }
+      db.query("SELECT user_id FROM user_account WHERE email = ?", [email], (err, rows) => {
+        if (err) return sendJson(res, 500, { error: err.message });
+        if (rows.length > 0) return sendJson(res, 409, { error: "An account with this email already exists." });
+        db.query("SELECT COALESCE(MAX(passenger_id), 0) + 1 AS nextId FROM Passenger", (idErr, idRows) => {
+          if (idErr) return sendJson(res, 500, { error: idErr.message });
+          const newPassengerId = idRows[0].nextId;
+          db.query(
+            "INSERT INTO Passenger (passenger_id, first_name, last_name, date_of_birth, email) VALUES (?, ?, ?, ?, ?)",
+            [newPassengerId, first_name.trim(), last_name?.trim() || null, date_of_birth || null, email.trim()],
+            (pErr) => {
+              if (pErr) return sendJson(res, 500, { error: "Unable to create employee." });
+              db.query(
+                "INSERT INTO user_account (passenger_id, email, password, role, is_active) VALUES (?, ?, ?, 'Employee', 1)",
+                [newPassengerId, email.trim(), password],
+                (uErr, result) => {
+                  if (uErr) return sendJson(res, 500, { error: "Unable to create employee." });
+                  sendJson(res, 201, { message: "Employee created.", user_id: result.insertId });
+                }
+              );
+            }
+          );
         });
       });
     }).catch((err) => sendJson(res, 400, { error: "Invalid JSON body", details: err.message }));
@@ -474,7 +534,7 @@ const server = http.createServer((req, res) => {
           p.passport_status, p.visa_status, p.country_of_origin, p.seat_preferences, p.meal_preferences, p.special_needs
         FROM user_account ua
         LEFT JOIN Passenger p ON ua.passenger_id = p.passenger_id
-        WHERE ua.email = ? AND ua.password = ? AND ua.role = ? LIMIT 1
+        WHERE ua.email = ? AND ua.password = ? AND ua.role = ? AND ua.is_active = 1 LIMIT 1
       `;
       db.query(sql, [email, password, role], (err, results) => {
         if (err) return sendJson(res, 500, { error: err.message });
@@ -482,6 +542,30 @@ const server = http.createServer((req, res) => {
         sendJson(res, 200, { message: "Login successful.", user: results[0] });
       });
     }).catch((err) => sendJson(res, 400, { error: "Invalid JSON body", details: err.message }));
+    return;
+  }
+
+  // DELETE /my-account → logged-in Passenger/Employee can deactivate own account
+  if (req.url === "/my-account" && req.method === "DELETE") {
+    const requester = getRequestUser(req);
+    if (!hasRole(requester.role, ["Passenger", "Employee"])) return deny(res);
+    const uid = requester.userId;
+    db.query(
+      `UPDATE user_account SET is_active = 0,
+        email = CONCAT('deleted_', user_id, '_', email),
+        password = 'DELETED'
+       WHERE user_id = ?`,
+      [uid],
+      (err) => {
+        if (err) return sendJson(res, 500, { error: "Unable to delete account." });
+        db.query("UPDATE Bookings SET booking_status = 'Cancelled' WHERE user_id = ?", [uid]);
+        db.query(
+          "UPDATE Passenger SET experience_points = 0 WHERE passenger_id = (SELECT passenger_id FROM user_account WHERE user_id = ?)",
+          [uid]
+        );
+        sendJson(res, 200, { message: "Account deleted." });
+      }
+    );
     return;
   }
 
@@ -682,16 +766,6 @@ const server = http.createServer((req, res) => {
       const requester = getRequestUser(req);
       if (!isStaff(requester.role)) return deny(res);
 
-      const doToggle = () => {
-        db.query(
-          "UPDATE routes SET is_active = NOT COALESCE(is_active, 1) WHERE route_id = ?",
-          [body.routeId], (err) => {
-            if (err) return sendJson(res, 500, { error: err.message });
-            sendJson(res, 200, { message: "Route status updated." });
-          }
-        );
-      };
-
       // Try the toggle; if is_active column is missing, add it then retry once
       db.query(
         "UPDATE routes SET is_active = NOT COALESCE(is_active, 1) WHERE route_id = ?",
@@ -788,7 +862,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // GET /passenger-users → Employee, System Admin — only users with role='Passenger'
+  // GET /passenger-users → Employee, System Admin — only users with role='Passenger' (active only)
   if (req.url === "/passenger-users" && req.method === "GET") {
     const requester = getRequestUser(req);
     if (!isStaff(requester.role)) return deny(res);
@@ -797,7 +871,7 @@ const server = http.createServer((req, res) => {
         p.phone_number, p.seat_preferences, p.meal_preferences
       FROM Passenger p
       INNER JOIN user_account ua ON ua.passenger_id = p.passenger_id
-      WHERE ua.role = 'Passenger'
+      WHERE ua.role = 'Passenger' AND ua.is_active = 1
       ORDER BY p.last_name ASC, p.first_name ASC
     `;
     db.query(sql, (err, results) => {
