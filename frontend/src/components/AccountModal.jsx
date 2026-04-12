@@ -52,7 +52,7 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
-// ─── Create Account Modal ────────────────────────────────────────────────────
+// ─── Create Account Modal (Passengers — public registration) ─────────────────
 
 export function CreateAccountModal({ onClose, onSuccess }) {
   const [step, setStep] = useState(1);
@@ -108,12 +108,12 @@ export function CreateAccountModal({ onClose, onSuccess }) {
       const res = await fetch(`${API}/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, role: "Passenger" }),
       });
       const data = await res.json();
       if (!res.ok) { setError(data.error || "Registration failed."); return; }
       // Pass back both registration data AND the original form so App can auto-login
-      onSuccess({ ...data, email: form.email, password: form.password, role: form.role });
+      onSuccess({ ...data, email: form.email, password: form.password, role: "Passenger" });
     } catch {
       setError("Could not connect to backend.");
     } finally {
@@ -139,21 +139,6 @@ export function CreateAccountModal({ onClose, onSuccess }) {
 
         {step === 1 && (
           <div className="acct-section">
-            <Field label="Account Type" required>
-              <div className="acct-role-toggle">
-                {["Passenger", "Employee"].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    className={`acct-role-btn ${form.role === r ? "acct-role-active" : ""}`}
-                    onClick={() => setForm({ ...form, role: r })}
-                  >
-                    {r === "Passenger" ? "✈ Passenger" : "🏢 Employee"}
-                  </button>
-                ))}
-              </div>
-            </Field>
-
             <Field label="Email Address" required>
               <input
                 className={`acct-input ${emailInvalid ? "acct-input-error" : ""}`}
@@ -260,9 +245,112 @@ export function CreateAccountModal({ onClose, onSuccess }) {
   );
 }
 
+// ─── Create Employee Modal (System Admin only) ───────────────────────────────
+
+export function CreateEmployeeModal({ onClose, onSuccess, adminUserId }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const [form, setForm] = useState({
+    first_name: "", last_name: "", email: "",
+    password: "", confirmPassword: "", date_of_birth: "",
+  });
+
+  const set = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+
+  const validate = () => {
+    if (!form.first_name.trim()) return "First name is required.";
+    if (!form.email.trim() || !isValidEmail(form.email)) return "A valid email is required.";
+    if (!form.password.trim()) return "Password is required.";
+    if (form.password !== form.confirmPassword) return "Passwords do not match.";
+    return null;
+  };
+
+  const handleSubmit = async () => {
+    const err = validate();
+    if (err) { setError(err); return; }
+    setError("");
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/admin/create-employee`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-id": String(adminUserId),
+          "x-user-role": "System Admin",
+        },
+        body: JSON.stringify({
+          first_name: form.first_name.trim(),
+          last_name: form.last_name.trim() || null,
+          email: form.email.trim(),
+          password: form.password,
+          date_of_birth: form.date_of_birth || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setError(data.error || "Failed to create employee."); return; }
+      onSuccess(data);
+    } catch {
+      setError("Could not connect to backend.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="acct-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="acct-modal">
+        <button className="acct-close" onClick={onClose}>✕</button>
+        <div className="acct-header">
+          <div className="acct-logo">RHA</div>
+          <h2>Create Employee Account</h2>
+          <p className="acct-sub">Admin action — new Employee role account</p>
+        </div>
+
+        <div className="acct-section">
+          <div className="acct-row">
+            <Field label="First Name" required>
+              <input className="acct-input" type="text" name="first_name" value={form.first_name} onChange={set} placeholder="Jane" />
+            </Field>
+            <Field label="Last Name">
+              <input className="acct-input" type="text" name="last_name" value={form.last_name} onChange={set} placeholder="Doe" />
+            </Field>
+          </div>
+
+          <Field label="Email Address" required>
+            <input className="acct-input" type="email" name="email" value={form.email} onChange={set} placeholder="employee@example.com" />
+          </Field>
+
+          <Field label="Date of Birth">
+            <input className="acct-input" type="date" name="date_of_birth" value={form.date_of_birth} onChange={set} />
+          </Field>
+
+          <div className="acct-row">
+            <Field label="Password" required>
+              <input className="acct-input" type="password" name="password" value={form.password} onChange={set} placeholder="Create a password" />
+            </Field>
+            <Field label="Confirm Password" required>
+              <input className="acct-input" type="password" name="confirmPassword" value={form.confirmPassword} onChange={set} placeholder="Repeat password" />
+            </Field>
+          </div>
+
+          {error && <p className="acct-error">{error}</p>}
+
+          <div className="acct-actions">
+            <button className="acct-btn-outline" onClick={onClose}>Cancel</button>
+            <button className="acct-btn-primary" onClick={handleSubmit} disabled={loading}>
+              {loading ? "Creating…" : "Create Employee"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Edit Account Modal ──────────────────────────────────────────────────────
 
-export function EditAccountModal({ user, onClose, onSaved }) {
+export function EditAccountModal({ user, onClose, onSaved, onDelete }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -320,6 +408,9 @@ export function EditAccountModal({ user, onClose, onSaved }) {
       setLoading(false);
     }
   };
+
+  // canDelete is true for Passenger and Employee roles only
+  const canDelete = onDelete && ["Passenger", "Employee"].includes(user.role);
 
   return (
     <div className="acct-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -407,6 +498,15 @@ export function EditAccountModal({ user, onClose, onSaved }) {
 
           <div className="acct-actions">
             <button className="acct-btn-outline" onClick={onClose}>Cancel</button>
+            {canDelete && (
+              <button
+                className="acct-btn-danger"
+                onClick={onDelete}
+                style={{ background: "#cf102d", color: "#fff", border: "none" }}
+              >
+                Delete My Account
+              </button>
+            )}
             <button className="acct-btn-primary" onClick={handleSave} disabled={loading}>
               {loading ? "Saving…" : "Save Changes"}
             </button>
@@ -416,3 +516,4 @@ export function EditAccountModal({ user, onClose, onSaved }) {
     </div>
   );
 }
+
