@@ -535,6 +535,14 @@ function App() {
     finally { setLoadingLogin(false); }
   };
 
+  const deleteMyAccount = async () => {
+    if (!window.confirm("Delete your account?")) return;
+    const response = await fetch(`${API}/my-account`, { method: "DELETE", headers: getAuthHeaders(false) });
+    const data = await response.json();
+    alert(data.message || data.error);
+    if (response.ok) handleLogout();
+  };
+
   const handleLogout = () => {
     setLoggedInUser(null);
     setLoginData({ email: "", password: "", role: "Passenger" });
@@ -1580,6 +1588,9 @@ function App() {
             <>
               <span className="nav-user-name">{loggedInUser.first_name || loggedInUser.email}</span>
               <button className="nav-edit-btn" onClick={() => setShowEditModal(true)}>Edit Account</button>
+              {loggedInUser && ["Passenger","Employee"].includes(loggedInUser.role) && (
+              <button className="nav-logout-btn" onClick={deleteMyAccount}>Delete My Account</button>
+            )}
               <button className="nav-logout-btn" onClick={handleLogout}>Log Out</button>
             </>
           ) : (
@@ -2528,3 +2539,4 @@ function App() {
 }
 
 export default App;
+
